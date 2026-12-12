@@ -1,0 +1,205 @@
+---
+title: "Overview – four Wasserstein-based dissimilarities on two sites"
+author: "Alessia Benevento, Regina Castrovilli, Fabrizio Durante, Daniela Gallo, Gianfausto Salvadori"
+output: html_document
+params:
+  site1: [12.5, 41.9] # longitude, latitude of the first site (nearest grid cell is used)
+  site2: [23.7, 38.0] # longitude, latitude of the second site
+---
+
+```{r setup, include = FALSE}
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 12, fig.height = 7.2)
+```
+
+This script draws the overview figure of the repository (`img/overview.png`):
+the four dissimilarities of the paper, computed on one pair of sites
+$s_\ell$, $s_{\ell'}$ from the data. In every panel the dissimilarity is the
+2-Wasserstein distance between two distribution functions, i.e. the $L^2$ size
+of the **horizontal gap** between the two curves (shaded). Everything is
+estimated nonparametrically, so the script needs no package beyond those
+used for the maps.
+
+```{r}
+source("R/utils.R")
+source("R/wass_functions.R")
+library(patchwork)
+
+tmp  <- read_temperature()
+soil <- read_soil()
+Coord <- tmp$Coord
+temp_std <- standardize(tmp$seas,  scale = TRUE)   # JJA maxima, standardized
+soil_std <- standardize(soil$seas, scale = TRUE)   # JJA means, standardized
+
+nearest <- function(lonlat) which.min((Coord$Longitude - lonlat[1])^2 +
+                                      (Coord$Latitude  - lonlat[2])^2)
+l1 <- nearest(params$site1)
+l2 <- nearest(params$site2)
+
+x_t1 <- temp_std[, l1 + 1]; x_t2 <- temp_std[, l2 + 1]   # temperature at the two sites
+x_s1 <- soil_std[, l1 + 1]; x_s2 <- soil_std[, l2 + 1]   # soil moisture at the two sites
+```
+
+```{r}
+col1  <- "#D55E00"   # site l
+col2  <- "#0072B2"   # site l'
+col_t <- "#E69F00"   # temperature pair
+col_s <- "#009E73"   # soil-moisture pair
+shade <- "grey55"
+
+W2_samples <- function(a, b) sqrt(mean((sort(a) - sort(b))^2))  # equal sample sizes
+ecdf_on    <- function(x, grid) ecdf(x)(grid)
+t_grid     <- seq(0, 1, length.out = 1001)
+
+theme_panel <- theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold", size = 12),
+        plot.subtitle = element_text(size = 10.5),
+        legend.position = "bottom", legend.title = element_blank(),
+        legend.margin = margin(0, 0, 0, 0), panel.grid.minor = element_blank())
+
+gap_panel <- function(grid, F1, F2, lab1, lab2, c1, c2, xlab, ylab, diag = FALSE) {
+  df <- data.frame(x = grid, F1 = F1, F2 = F2)
+  long <- rbind(data.frame(x = grid, F = F1, curve = lab1),
+                data.frame(x = grid, F = F2, curve = lab2))
+  long$curve <- factor(long$curve, levels = c(lab1, lab2))
+  ggplot() +
+    geom_ribbon(data = df, aes(x, ymin = pmin(F1, F2), ymax = pmax(F1, F2)),
+                fill = shade, alpha = 0.35) +
+    geom_step(data = long, aes(x, F, color = curve), linewidth = 0.8) +
+    scale_color_manual(values = setNames(c(c1, c2), c(lab1, lab2))) +
+    labs(x = xlab, y = ylab) +
+    theme_panel
+}
+```
+
+**Panel A – study area.**
+
+```{r}
+europe <- europe_map()
+sites2 <- Coord[c(l1, l2), ]
+sites2$lab <- c("s[l]", "s[l*minute]")
+
+pA <- ggplot() +
+  geom_sf(data = europe, fill = "grey96", color = "grey55", linewidth = 0.2) +
+  geom_point(data = Coord, aes(Longitude, Latitude), color = "grey35", size = 0.35) +
+  geom_point(data = sites2, aes(Longitude, Latitude), color = c(col1, col2), size = 3.2) +
+  geom_label(data = sites2, aes(Longitude, Latitude, label = lab), parse = TRUE,
+             color = c(col1, col2), nudge_y = 2.2, size = 3.6, label.size = 0.2) +
+  coord_sf(xlim = range(Coord$Longitude) + c(-1, 1),
+           ylim = range(Coord$Latitude) + c(-1, 1), expand = FALSE) +
+  labs(title = "Data",
+       subtitle = paste0(nrow(Coord), " ERA5 sites (2-degree subsample), JJA 1960-2024\n",
+                         "temperature maxima and soil-moisture means"),
+       x = NULL, y = NULL) +
+  theme_panel + theme(axis.text = element_blank(), panel.grid = element_blank())
+```
+
+**Panel 1 – marginal distributions** (method 1b): distribution functions of
+soil moisture at the two sites.
+
+```{r}
+d1 <- W2_samples(x_s1, x_s2)
+x_grid <- seq(min(x_s1, x_s2) - 0.3, max(x_s1, x_s2) + 0.3, length.out = 1001)
+
+p1 <- gap_panel(x_grid, ecdf_on(x_s1, x_grid), ecdf_on(x_s2, x_grid),
+                "site l", "site l'", col1, col2,
+                xlab = "soil moisture (standardized)", ylab = "F(x)") +
+  scale_color_manual(values = c(col1, col2),
+                     labels = c(expression(F[X(s[l])]), expression(F[X(s[l*minute])]))) +
+  labs(title = "1. Marginal distributions",
+       subtitle = bquote(d[W[2]](X(s[l]), X(s[l*minute])) == .(sprintf("%.3f", d1))))
+```
+
+**Panel 2 – copulas** (method 2): empirical Kendall distribution functions of
+the copula of (temperature, soil moisture) at each site.
+
+```{r}
+W1 <- Kendall.pseudo.obs(x_t1, x_s1)
+W2 <- Kendall.pseudo.obs(x_t2, x_s2)
+d2 <- W2_samples(W1, W2)
+
+p2 <- gap_panel(t_grid, ecdf_on(W1, t_grid), ecdf_on(W2, t_grid),
+                "site l", "site l'", col1, col2, xlab = "t", ylab = "K(t)") +
+  scale_color_manual(values = c(col1, col2),
+                     labels = c(expression(K[C[s[l]]]), expression(K[C[s[l*minute]]]))) +
+  labs(title = "2. Copulas",
+       subtitle = bquote(d[W[2]](K[C[s[l]]], K[C[s[l*minute]]]) == .(sprintf("%.3f", d2))))
+```
+
+**Panel 3 – pairwise comonotonicity** (method 3a): empirical Kendall
+distribution of the copula of the two temperature series, compared with the
+comonotonic case $K_M(t) = t$.
+
+```{r}
+Wt <- Kendall.pseudo.obs(x_t1, x_t2)
+d3 <- Wass.M.Emp.exact(x_t1, x_t2)
+
+p3 <- gap_panel(t_grid, ecdf_on(Wt, t_grid), t_grid,
+                "temp", "M", col_t, "grey25", xlab = "t", ylab = "K(t)") +
+  scale_color_manual(values = c(col_t, "grey25"),
+                     labels = c(expression("temperature: " * K[C[T(s[l]) * "," ~ T(s[l*minute])]]),
+                                expression(K[M](t) == t))) +
+  labs(title = "3. Pairwise comonotonicity",
+       subtitle = bquote(d[W[2]](M, C[T(s[l]) * "," ~ T(s[l*minute])]) == .(sprintf("%.3f", d3))))
+```
+
+**Panel 4 – multivariate comonotonicity** (method 4, corrected Eq. 20): the
+pairwise-comonotonicity distances of the two attributes, each divided by its
+maximum over all pairs of sites (normalization), aggregated with the maximum.
+The attribute that attains the maximum is shaded.
+
+```{r}
+Ws <- Kendall.pseudo.obs(x_s1, x_s2)
+d4_t <- d3
+d4_s <- Wass.M.Emp.exact(x_s1, x_s2)
+
+# normalization constants: largest dissimilarity over all pairs of sites
+c_t <- max(Wass.M.Emp.matrix(temp_std[, -1]))
+c_s <- max(Wass.M.Emp.matrix(soil_std[, -1]))
+
+d4    <- max(d4_t / c_t, d4_s / c_s)
+W_max <- if (d4_t / c_t >= d4_s / c_s) Wt else Ws
+
+long4 <- rbind(data.frame(t = t_grid, K = ecdf_on(Wt, t_grid), curve = "temperature"),
+               data.frame(t = t_grid, K = ecdf_on(Ws, t_grid), curve = "soil moisture"),
+               data.frame(t = t_grid, K = t_grid,                curve = "K_M(t) = t"))
+long4$curve <- factor(long4$curve, levels = c("temperature", "soil moisture", "K_M(t) = t"))
+
+p4 <- ggplot() +
+  geom_ribbon(aes(x = t_grid, ymin = t_grid, ymax = ecdf_on(W_max, t_grid)),
+              fill = shade, alpha = 0.35) +
+  geom_step(data = long4, aes(t, K, color = curve), linewidth = 0.8) +
+  scale_color_manual(values = c(temperature = col_t, `soil moisture` = col_s,
+                                `K_M(t) = t` = "grey25"),
+                     labels = c(temperature = "temperature", `soil moisture` = "soil moisture",
+                                `K_M(t) = t` = expression(K[M](t) == t))) +
+  labs(title = "4. Multivariate comonotonicity",
+       subtitle = bquote(delta[l*l*minute] == max * "(" * .(sprintf("%.3f", d4_t)) / .(sprintf("%.3f", c_t)) * ","
+                         ~ .(sprintf("%.3f", d4_s)) / .(sprintf("%.3f", c_s)) * ")" == .(sprintf("%.2f", d4))),
+       x = "t", y = "K(t)") +
+  theme_panel
+```
+
+## Overview figure
+
+```{r overview}
+overview <- (pA | ((p1 | p2) / (p3 | p4))) +
+  plot_layout(widths = c(1, 1.9)) +
+  plot_annotation(
+    title = "Clustering climatological data with Wasserstein-based dissimilarities",
+    subtitle = "Four ways of comparing two sites; the dissimilarity is the size of the shaded gap between two distribution functions",
+    caption = paste0("Sites: (", Coord$Longitude[l1], ", ", Coord$Latitude[l1], ") and (",
+                     Coord$Longitude[l2], ", ", Coord$Latitude[l2], "); ",
+                     "2-Wasserstein distances between empirical distributions; ",
+                     "in panel 4 each distance is divided by its maximum over all pairs of sites.\n",
+                     "For each notion, the L x L matrix of dissimilarities between all sites ",
+                     "is clustered with minimax linkage (protoclust)."),
+    theme = theme(plot.title = element_text(face = "bold", size = 16),
+                  plot.subtitle = element_text(size = 12),
+                  plot.caption = element_text(size = 9, color = "grey30")))
+overview
+
+out_dir <- "img"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+ggsave(file.path(out_dir, "overview.png"), overview, width = 12, height = 7.2, dpi = 200, bg = "white")
+```

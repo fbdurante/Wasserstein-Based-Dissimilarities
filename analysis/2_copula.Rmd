@@ -1,0 +1,115 @@
+---
+title: "Method 2 – Copula-based dissimilarity: temperature maxima and soil moisture"
+author: "Alessia Benevento, Regina Castrovilli, Fabrizio Durante, Daniela Gallo, Gianfausto Salvadori"
+output: html_document
+params:
+  recompute: false   # TRUE: recompute Delta.2b instead of loading results/Delta.2b.RData
+---
+
+```{r setup, include = FALSE}
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 8, fig.height = 7)
+```
+
+```{r}
+source("R/utils.R")
+source("R/wass_functions.R")
+```
+
+## Data
+
+> The repository ships a 2-degree spatial subsample of the data used in the
+> paper (362 of the 1418 sites, all 65 seasons; see `data/README.md`), so the
+> clusters and figures differ from those of the article.
+
+At every site we consider the pair (JJA maximum temperature, JJA mean soil
+moisture), 1960–2024. Each series is demeaned.
+
+```{r}
+tmp  <- read_temperature()
+soil <- read_soil()
+Coord <- tmp$Coord
+stopifnot(identical(Coord, soil$Coord))
+M <- nrow(Coord)
+
+seas_max_demean  <- standardize(tmp$seas)
+seas_mean_demean <- standardize(soil$seas)
+```
+
+## Empirical Kendall distribution functions
+
+The copula of the two attributes at site $s_\ell$ is summarised by its Kendall
+distribution function $K_\ell(t) = P\big(C(U,V) \le t\big)$, estimated
+nonparametrically from the 65 observed pairs (`copula::Kn`, method `"GNZ"`).
+`Kendall.inv.approx` returns the empirical $K_\ell$ on a grid of $t$ and an
+approximation of its inverse $K_\ell^{-1}$.
+
+```{r}
+t_grid <- seq(0.01, 0.99, length.out = 200)
+
+Kobj <- lapply(1:M, function(i)
+  Kendall.inv.approx(cbind(seas_max_demean[, i + 1], seas_mean_demean[, i + 1]),
+                     t_grid = t_grid))
+```
+
+## Dissimilarity matrix (Eqs. 4–6, nonparametric)
+
+The dissimilarity between two sites is the 2-Wasserstein distance between
+their empirical Kendall distributions, i.e. the $L^2$ distance between the
+inverse Kendall functions, evaluated on a grid of 500 points of (0.01, 0.99)
+(`Wass.Kendall.Emp`).
+
+```{r}
+Delta.2b <- get_delta("Delta.2b", recompute = params$recompute, compute = function() {
+  grid_int <- seq(0.01, 0.99, length.out = 500)
+  Kinv <- t(sapply(Kobj, function(k) k$Kinv(grid_int)))   # sites x grid
+  # sqrt(mean((Kinv_i - Kinv_j)^2)) for all pairs == Wass.Kendall.Emp(Kinv_i, Kinv_j)
+  unname(as.matrix(dist(Kinv))) / sqrt(length(grid_int))
+})
+```
+
+## Clustering with prototypes
+
+```{r}
+res <- cluster_protoclust(Delta.2b, q = 0.99)
+plot(res$tree)
+c(h = res$h, K = res$K)
+```
+
+**Figure 4** – partition map.
+
+```{r}
+fig4 <- plot_cluster_map(res$cl, res$protos, Coord)
+save_fig(fig4, "fig04_map_copula.pdf")
+```
+
+**Figure 5** – empirical Kendall distribution functions in each cluster
+(the same functions used to compute `Delta.2b`), with the prototype in red and,
+for reference, the Kendall distributions of the independence copula,
+$K_\Pi(t) = t - t\log t$, and of the comonotonicity copula, $K_M(t) = t$.
+
+```{r, fig.width = 10, fig.height = 9}
+df_kendall <- bind_rows(lapply(1:M, function(i) {
+  data.frame(t = Kobj[[i]]$t, K = Kobj[[i]]$K, site = i,
+             Cluster = factor(res$cl[i]), is_proto = i %in% res$protos)
+}))
+
+df_indep <- data.frame(t = t_grid, K = t_grid - t_grid * log(t_grid))
+
+fig5 <- ggplot() +
+  geom_step(data = filter(df_kendall, !is_proto), aes(t, K, group = site),
+            color = "grey60", alpha = 0.3) +
+  geom_step(data = filter(df_kendall, is_proto), aes(t, K, group = site),
+            color = "red", linewidth = 0.6) +
+  geom_line(data = df_indep, aes(t, K), color = "darkseagreen3", linewidth = 0.5) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "blue") +
+  facet_wrap(~ Cluster, labeller = labeller(Cluster = function(x) paste("Cluster", x))) +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  theme_minimal() +
+  theme(panel.spacing = unit(1, "lines")) +
+  labs(title = "Empirical Kendall distribution functions by cluster",
+       subtitle = "Grey = cluster members | Red = prototype | Green = independence | Blue = comonotonicity",
+       x = "t", y = "K(t)")
+
+save_fig(fig5, "fig05_kendall_by_cluster.pdf", width = 10, height = 9)
+```

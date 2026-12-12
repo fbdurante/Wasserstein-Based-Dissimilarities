@@ -1,0 +1,128 @@
+---
+title: "Method 3a – Pairwise comonotonicity: JJA maximum temperature"
+author: "Alessia Benevento, Regina Castrovilli, Fabrizio Durante, Daniela Gallo, Gianfausto Salvadori"
+output: html_document
+params:
+  recompute: false   # TRUE: recompute Delta.3a instead of loading results/Delta.3a.RData
+---
+
+```{r setup, include = FALSE}
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 8, fig.height = 7)
+```
+
+```{r}
+source("R/utils.R")
+source("R/wass_functions.R")
+```
+
+## Data
+
+> The repository ships a 2-degree spatial subsample of the data used in the
+> paper (362 of the 1418 sites, all 65 seasons; see `data/README.md`), so the
+> clusters and figures differ from those of the article.
+
+JJA maxima of temperature, 1960–2024; each series is demeaned.
+
+```{r}
+tmp   <- read_temperature()
+Coord <- tmp$Coord
+M <- nrow(Coord)
+seas_max_demean <- standardize(tmp$seas)
+```
+
+## Dissimilarity matrix (Eqs. 7 and 15)
+
+Distance between the copula of the temperature series at two sites and the
+comonotonicity copula $M$. For EV copulas,
+$\delta_{\ell\ell'} = \sqrt{2/27}\,(1-\tau_{\ell\ell'})$ with $p = 2$ (`Wass.M.EV`).
+
+```{r}
+Delta.3a <- get_delta("Delta.3a", recompute = params$recompute, compute = function() {
+  # all pairwise Kendall's taus at once; equal to Wass.M.EV(x_i, x_j, p = 2)
+  Wass.M.EV.matrix(seas_max_demean[, -1], p = 2)
+})
+```
+
+## Clustering with prototypes
+
+```{r}
+res <- cluster_protoclust(Delta.3a, q = 0.99)
+plot(res$tree)
+c(h = res$h, K = res$K)
+```
+
+**Figure 6** – partition map.
+
+```{r}
+fig6 <- plot_cluster_map(res$cl, res$protos, Coord)
+save_fig(fig6, "fig06_map_temperature_comonotonicity.pdf")
+```
+
+**Figure 7** – time series of the sites in each cluster.
+
+```{r}
+fig7 <- plot_cluster_series(seas_max_demean, res$cl, res$protos,
+                            ylab  = "Demeaned seasonal maxima",
+                            title = "Temporal co-movement of seasonal maxima by cluster")
+save_fig(fig7, "fig07_series_temperature.pdf")
+```
+
+## Nonparametric variant (not in the paper)
+
+Here no parametric family is assumed for the copula of
+$(X(s_\ell), X(s_{\ell'}))$. Its Kendall distribution is estimated by the
+empirical Kendall distribution of the 65 pairs of observations, i.e. the
+distribution of the pseudo-observations
+$$
+W_k = \frac{1}{n+1}\,\#\{j : x_{\ell j} < x_{\ell k},\; x_{\ell' j} < x_{\ell' k}\}, \qquad k = 1,\dots,n,
+$$
+(the `"GNZ"` estimator of `copula::Kn`), and the dissimilarity is its
+2-Wasserstein distance from the Kendall distribution of the comonotonicity
+copula, $K_M(t) = t$ (Eqs. 7–8):
+$$
+\delta_{\ell\ell'} = \Big(\sum_{k=1}^n \int_{(k-1)/n}^{k/n} \big|W_{(k)} - u\big|^2\,du\Big)^{1/2},
+$$
+computed exactly (`Wass.M.Emp.exact`; `Wass.M.Emp.matrix` does all pairs at
+once in about 20 seconds).
+
+Note that with a finite sample even two perfectly comonotonic series have a
+small positive distance (about 0.016 for $n = 65$), since the largest
+pseudo-observation is $(n-1)/(n+1) < 1$.
+
+```{r}
+Delta.3a.emp <- get_delta("Delta.3a.emp", recompute = params$recompute, compute = function() {
+  Wass.M.Emp.matrix(seas_max_demean[, -1], p = 2)
+})
+
+# agreement with the EV-based matrix
+ut <- upper.tri(Delta.3a)
+cor(Delta.3a[ut], Delta.3a.emp[ut])
+```
+
+```{r}
+res_emp <- cluster_protoclust(Delta.3a.emp, q = 0.99)
+plot(res_emp$tree)
+c(h = res_emp$h, K = res_emp$K)
+
+# cross-tabulation of the EV-based (rows) and nonparametric (columns) partitions
+table(EV = res$cl, nonparametric = res_emp$cl)
+```
+
+**Additional figure (not in the paper)** – partition map, nonparametric variant.
+
+```{r}
+figS4 <- plot_cluster_map(res_emp$cl, res_emp$protos, Coord,
+                          title = paste("Nonparametric comonotonicity, K =", res_emp$K))
+save_fig(figS4, "figS4_map_temperature_comonotonicity_nonparametric.pdf")
+```
+
+**Additional figure (not in the paper)** – time series of the sites in each
+cluster, nonparametric variant.
+
+```{r}
+figS5 <- plot_cluster_series(seas_max_demean, res_emp$cl, res_emp$protos,
+                             ylab  = "Demeaned seasonal maxima",
+                             title = "Temporal co-movement of seasonal maxima by cluster (nonparametric)")
+save_fig(figS5, "figS5_series_temperature_nonparametric.pdf")
+```

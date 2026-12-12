@@ -1,0 +1,125 @@
+---
+title: "Method 3b – Pairwise comonotonicity: JJA mean soil moisture"
+author: "Alessia Benevento, Regina Castrovilli, Fabrizio Durante, Daniela Gallo, Gianfausto Salvadori"
+output: html_document
+params:
+  recompute: false   # TRUE: recompute Delta.3b instead of loading results/Delta.3b.RData
+---
+
+```{r setup, include = FALSE}
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 8, fig.height = 7)
+```
+
+```{r}
+source("R/utils.R")
+source("R/wass_functions.R")
+```
+
+## Data
+
+> The repository ships a 2-degree spatial subsample of the data used in the
+> paper (362 of the 1418 sites, all 65 seasons; see `data/README.md`), so the
+> clusters and figures differ from those of the article.
+
+JJA means of soil moisture, 1960–2024; each series is demeaned and divided by
+its standard deviation (Kendall's tau, and hence the dissimilarity, is not
+affected by this; the scaling only matters for Figure 9).
+
+```{r}
+soil  <- read_soil()
+Coord <- soil$Coord
+M <- nrow(Coord)
+seas_mean_std <- standardize(soil$seas, scale = TRUE)
+```
+
+## Dissimilarity matrix (Eqs. 7 and 15)
+
+```{r}
+Delta.3b <- get_delta("Delta.3b", recompute = params$recompute, compute = function() {
+  # all pairwise Kendall's taus at once; equal to Wass.M.EV(x_i, x_j, p = 2)
+  Wass.M.EV.matrix(seas_mean_std[, -1], p = 2)
+})
+```
+
+## Clustering with prototypes
+
+```{r}
+res <- cluster_protoclust(Delta.3b, q = 0.99)
+plot(res$tree)
+c(h = res$h, K = res$K)
+```
+
+**Figure 8** – partition map.
+
+```{r}
+fig8 <- plot_cluster_map(res$cl, res$protos, Coord)
+save_fig(fig8, "fig08_map_soil_comonotonicity.pdf")
+```
+
+**Figure 9** – time series of the sites in each cluster.
+
+```{r}
+fig9 <- plot_cluster_series(seas_mean_std, res$cl, res$protos,
+                            ylab  = "Standardized seasonal mean",
+                            title = "Temporal co-movement of seasonal mean by cluster")
+save_fig(fig9, "fig09_series_soil.pdf")
+```
+
+## Nonparametric variant (not in the paper)
+
+Here no parametric family is assumed for the copula of
+$(X(s_\ell), X(s_{\ell'}))$. Its Kendall distribution is estimated by the
+empirical Kendall distribution of the 65 pairs of observations, i.e. the
+distribution of the pseudo-observations
+$$
+W_k = \frac{1}{n+1}\,\#\{j : x_{\ell j} < x_{\ell k},\; x_{\ell' j} < x_{\ell' k}\}, \qquad k = 1,\dots,n,
+$$
+(the `"GNZ"` estimator of `copula::Kn`), and the dissimilarity is its
+2-Wasserstein distance from the Kendall distribution of the comonotonicity
+copula, $K_M(t) = t$ (Eqs. 7–8):
+$$
+\delta_{\ell\ell'} = \Big(\sum_{k=1}^n \int_{(k-1)/n}^{k/n} \big|W_{(k)} - u\big|^2\,du\Big)^{1/2},
+$$
+computed exactly (`Wass.M.Emp.exact`; `Wass.M.Emp.matrix` does all pairs at
+once in about 20 seconds).
+
+Note that with a finite sample even two perfectly comonotonic series have a
+small positive distance (about 0.016 for $n = 65$), since the largest pseudo-observation
+is $(n-1)/(n+1) < 1$.
+
+```{r}
+Delta.3b.emp <- get_delta("Delta.3b.emp", recompute = params$recompute, compute = function() {
+  Wass.M.Emp.matrix(seas_mean_std[, -1], p = 2)
+})
+
+# agreement with the EV-based matrix
+ut <- upper.tri(Delta.3b)
+cor(Delta.3b[ut], Delta.3b.emp[ut])
+```
+
+```{r}
+res_emp <- cluster_protoclust(Delta.3b.emp, q = 0.99)
+plot(res_emp$tree)
+c(h = res_emp$h, K = res_emp$K)
+
+# cross-tabulation of the EV-based (rows) and nonparametric (columns) partitions
+table(EV = res$cl, nonparametric = res_emp$cl)
+```
+
+**Additional figure (not in the paper)** – partition map, nonparametric variant.
+
+```{r}
+figS2 <- plot_cluster_map(res_emp$cl, res_emp$protos, Coord)
+save_fig(figS2, "figS2_map_soil_comonotonicity_nonparametric.pdf")
+```
+
+**Additional figure (not in the paper)** – time series of the sites in each
+cluster, nonparametric variant.
+
+```{r}
+figS3 <- plot_cluster_series(seas_mean_std, res_emp$cl, res_emp$protos,
+                             ylab  = "Standardized seasonal mean",
+                             title = "Temporal co-movement of seasonal mean by cluster (nonparametric)")
+save_fig(figS3, "figS3_series_soil_nonparametric.pdf")
+```

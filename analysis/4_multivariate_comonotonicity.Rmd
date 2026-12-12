@@ -1,0 +1,138 @@
+---
+title: "Method 4 – Multivariate comonotonicity: temperature maxima and soil moisture"
+author: "Alessia Benevento, Regina Castrovilli, Fabrizio Durante, Daniela Gallo, Gianfausto Salvadori"
+output: html_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 8, fig.height = 7)
+```
+
+```{r}
+source("R/utils.R")
+source("R/wass_functions.R")
+```
+
+## Dissimilarity matrix
+
+> The repository ships a 2-degree spatial subsample of the data used in the
+> paper (362 of the 1418 sites, all 65 seasons; see `data/README.md`), so the
+> clusters and figures differ from those of the article.
+
+Two sites are compared through the **pairwise comonotonicity** dissimilarities
+of the single attributes (method 3). Each of the two matrices is first divided
+by its largest entry, so that both lie in $[0, 1]$ and neither attribute
+dominates only because of the magnitude of its dissimilarities; then the
+maximum is taken:
+
+$$
+\delta_{\ell\ell'} = \max_{i \in \{1,2\}} \frac{\delta^{(i)}_{\ell\ell'}}{\max_{k,k'} \delta^{(i)}_{kk'}},
+\qquad
+\delta^{(i)}_{\ell\ell'} = d_{\mathcal W_p}\!\left(M,\; C_{X_i(s_\ell),\,X_i(s_{\ell'})}\right),
+$$
+
+where $\delta^{(1)}$ is the distance from the comonotonic case of the two
+temperature series (`Delta.3a`) and $\delta^{(2)}$ that of the two
+soil-moisture series (`Delta.3b`). This is what `Wass.Multi.Cop` computes.
+
+> **Note.** Eq. (20) of the article writes this dissimilarity with the
+> marginal distances $d_{\mathcal W_p}(X_i(s_\ell), X_i(s_{\ell'}))$ of
+> Eq. (2), which is not accurate: the correct definition uses the distances
+> from the comonotonicity copula of Eq. (7), normalized as above (see the
+> methodological note in the README).
+
+The matrices of scripts 3a and 3b are loaded from `results/` (or computed
+here if they are missing).
+
+```{r}
+tmp  <- read_temperature()
+soil <- read_soil()
+Coord <- tmp$Coord
+
+# loaded from results/ (computed here only if missing)
+Delta.3a <- get_delta("Delta.3a", compute = function()        # temperature
+  Wass.M.EV.matrix(standardize(tmp$seas)[, -1], p = 2))
+Delta.3b <- get_delta("Delta.3b", compute = function()        # soil moisture
+  Wass.M.EV.matrix(standardize(soil$seas, scale = TRUE)[, -1], p = 2))
+
+Delta.4 <- Wass.Multi.Cop(Delta.3a, Delta.3b, type = "max")
+save(Delta.4, file = file.path("results", "Delta.4.RData"))
+```
+
+## Clustering with prototypes
+
+```{r}
+res <- cluster_protoclust(Delta.4, q = 0.99)
+plot(res$tree)
+c(h = res$h, K = res$K)
+```
+
+**Figure 10** – partition map.
+
+```{r}
+fig10 <- plot_cluster_map(res$cl, res$protos, Coord)
+save_fig(fig10, "fig10_map_multivariate_comonotonicity.pdf")
+```
+
+**Figure 11** – one panel per cluster.
+
+```{r, fig.width = 10, fig.height = 9}
+fig11 <- plot_cluster_panels(res$cl, res$protos, Coord)
+save_fig(fig11, "fig11_clusters_multivariate_comonotonicity.pdf", width = 10, height = 9)
+```
+
+## Nonparametric variant (not in the paper)
+
+The same aggregation (with the same normalization), using the nonparametric
+pairwise-comonotonicity
+dissimilarities of the two attributes, i.e. the distances of the
+**empirical** Kendall distributions from $K_M(t) = t$ (see the
+"Nonparametric variant" sections of scripts 3a and 3b):
+
+$$
+\delta^{\text{emp}}_{\ell\ell'} = \max\Big(\frac{\delta^{\text{emp, temp}}_{\ell\ell'}}{\max_{k,k'}\delta^{\text{emp, temp}}_{kk'}},\; \frac{\delta^{\text{emp, soil}}_{\ell\ell'}}{\max_{k,k'}\delta^{\text{emp, soil}}_{kk'}}\Big).
+$$
+
+The two matrices are loaded from `results/` if scripts 3a and 3b have
+already been knitted; otherwise they are computed here (about 20 seconds
+each) and saved.
+
+```{r}
+Delta.3a.emp <- get_delta("Delta.3a.emp", compute = function()
+  Wass.M.Emp.matrix(standardize(tmp$seas)[, -1], p = 2))
+Delta.3b.emp <- get_delta("Delta.3b.emp", compute = function()
+  Wass.M.Emp.matrix(standardize(soil$seas, scale = TRUE)[, -1], p = 2))
+
+Delta.4.emp <- Wass.Multi.Cop(Delta.3a.emp, Delta.3b.emp, type = "max")
+save(Delta.4.emp, file = file.path("results", "Delta.4.emp.RData"))
+
+# agreement with the EV-based matrix
+ut <- upper.tri(Delta.4)
+cor(Delta.4[ut], Delta.4.emp[ut])
+```
+
+```{r}
+res_emp <- cluster_protoclust(Delta.4.emp, q = 0.99)
+plot(res_emp$tree)
+c(h = res_emp$h, K = res_emp$K)
+
+# cross-tabulation of the EV-based (rows) and nonparametric (columns) partitions
+table(EV = res$cl, nonparametric = res_emp$cl)
+```
+
+**Additional figure (not in the paper)** – partition map, nonparametric variant.
+
+```{r}
+figS6 <- plot_cluster_map(res_emp$cl, res_emp$protos, Coord,
+                          title = paste("Nonparametric multivariate comonotonicity, K =", res_emp$K))
+save_fig(figS6, "figS6_map_multivariate_comonotonicity_nonparametric.pdf")
+```
+
+**Additional figure (not in the paper)** – one panel per cluster, nonparametric variant.
+
+```{r, fig.width = 10, fig.height = 9}
+figS7 <- plot_cluster_panels(res_emp$cl, res_emp$protos, Coord,
+                             title = "Cluster distribution and prototypes (nonparametric)")
+save_fig(figS7, "figS7_clusters_multivariate_comonotonicity_nonparametric.pdf", width = 10, height = 9)
+```

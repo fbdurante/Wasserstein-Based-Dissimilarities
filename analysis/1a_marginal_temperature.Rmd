@@ -1,0 +1,138 @@
+---
+title: "Method 1a – Marginal distribution dissimilarity: JJA maximum temperature"
+author: "Alessia Benevento, Regina Castrovilli, Fabrizio Durante, Daniela Gallo, Gianfausto Salvadori"
+output: html_document
+params:
+  recompute: false   # TRUE: recompute Delta.1a instead of loading results/Delta.1a.RData
+---
+
+```{r setup, include = FALSE}
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 8, fig.height = 7)
+```
+
+```{r}
+source("R/utils.R")
+source("R/wass_functions.R")
+library(gridExtra)
+```
+
+## Data
+
+> The repository ships a 2-degree spatial subsample of the data used in the
+> paper (362 of the 1418 sites, all 65 seasons; see `data/README.md`), so the
+> clusters and figures differ from those of the article.
+
+JJA (June–July–August) maxima of temperature over Europe, 1960–2024
+(ERA5, see `data/README.md`).
+
+```{r}
+tmp      <- read_temperature()
+seas_max <- tmp$seas
+Coord    <- tmp$Coord
+M <- nrow(Coord)      # number of sites
+N <- nrow(seas_max)   # number of years (65)
+```
+
+Seasonal maxima in a few years:
+
+```{r, fig.width = 10, fig.height = 9}
+europe <- europe_map()
+
+map_year <- function(year) {
+  ggplot() +
+    geom_sf(data = europe, fill = "gray95", color = "black") +
+    geom_point(data = Coord,
+               aes(Longitude, Latitude,
+                   color = as.numeric(seas_max[seas_max$Year == year, -1])),
+               size = 1, alpha = 0.8) +
+    scale_color_viridis_c(option = "plasma", name = "Temperature (°C)") +
+    coord_sf(xlim = range(Coord$Longitude) + c(-5, 1),
+             ylim = range(Coord$Latitude)  + c(-4, 3), expand = FALSE) +
+    labs(title = paste("JJA maxima -", year), x = "Longitude", y = "Latitude") +
+    theme_minimal()
+}
+
+grid.arrange(map_year("1960"), map_year("1980"),
+             map_year("2000"), map_year("2024"), ncol = 2)
+```
+
+In this setting every series is demeaned and divided by its standard deviation.
+
+```{r}
+seas_max_std <- standardize(seas_max, scale = TRUE)
+```
+
+## Dissimilarity matrix (Eqs. 2–3)
+
+GEV margins are fitted at every site; the dissimilarity is the 2-Wasserstein
+distance between the fitted GEV distributions, with the integral approximated
+by a Riemann sum on 1000 points of (0.001, 0.9999)
+(as in `Wass.GEV.precomputed.sum`).
+
+```{r}
+p <- 2
+gev_params <- lapply(1:M, function(i) evir::gev(seas_max_std[, i + 1])$par.ests)
+
+Delta.1a <- get_delta("Delta.1a", recompute = params$recompute, compute = function() {
+  # Quantile functions on the grid, then all pairwise distances at once:
+  # (sum_t |Q_i(t) - Q_j(t)|^p dt)^(1/p)  ==  Wass.GEV.precomputed.sum(par_i, par_j)
+  t_seq <- seq(0.001, 0.9999, length.out = 1000)
+  dt    <- diff(t_seq)[1]
+  Q <- t(sapply(gev_params, function(par)
+    evir::qgev(t_seq, xi = par["xi"], sigma = par["sigma"], mu = par["mu"])))
+  unname(as.matrix(dist(Q, method = "minkowski", p = p))) * dt^(1 / p)
+})
+```
+
+## Clustering with prototypes
+
+```{r}
+res <- cluster_protoclust(Delta.1a, q = 0.99)
+plot(res$tree)
+c(h = res$h, K = res$K)
+```
+
+**Figure 1** – partition map.
+
+```{r}
+fig1 <- plot_cluster_map(res$cl, res$protos, Coord)
+save_fig(fig1, "fig01_map_temperature_marginal.pdf")
+```
+
+**Figure 2** – fitted GEV densities within each cluster (prototype in red).
+
+```{r}
+gev_density <- function(x, mu, sigma, xi) {
+  z <- (x - mu) / sigma
+  if (abs(xi) < 1e-6) return((1 / sigma) * exp(-z) * exp(-exp(-z)))
+  t <- 1 + xi * z
+  ifelse(t > 0, (1 / sigma) * t^(-1 / xi - 1) * exp(-t^(-1 / xi)), 0)
+}
+gev_quantile <- function(p, mu, sigma, xi) mu + (sigma / xi) * ((-log(p))^(-xi) - 1)
+
+df_density <- lapply(sort(unique(res$cl)), function(k) {
+  ids <- which(res$cl == k)
+  lo <- sapply(ids, function(i) with(as.list(gev_params[[i]]), gev_quantile(0.001, mu, sigma, xi)))
+  hi <- sapply(ids, function(i) with(as.list(gev_params[[i]]), gev_quantile(0.999, mu, sigma, xi)))
+  x_grid <- seq(min(lo), max(hi), length.out = 600)
+  bind_rows(lapply(ids, function(i) {
+    par <- gev_params[[i]]
+    data.frame(id = i, Cluster = factor(k), is_proto = i %in% res$protos, x = x_grid,
+               density = gev_density(x_grid, par["mu"], par["sigma"], par["xi"]))
+  }))
+}) |> bind_rows()
+
+fig2 <- ggplot(df_density, aes(x, density, group = id)) +
+  geom_line(data = subset(df_density, !is_proto), color = "orange", linewidth = 0.5, alpha = 0.5) +
+  geom_line(data = subset(df_density,  is_proto), color = "red", linewidth = 0.5) +
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = 0.4) +
+  facet_wrap(~ Cluster, labeller = labeller(Cluster = function(x) paste("Cluster", x))) +
+  coord_cartesian(xlim = range(df_density$x, na.rm = TRUE)) +
+  theme_minimal() +
+  labs(title = "Theoretical GEV densities by cluster",
+       subtitle = "Prototype highlighted in red",
+       x = "Seasonal maximum (standardized)", y = "Density")
+
+save_fig(fig2, "fig02_gev_densities.pdf")
+```

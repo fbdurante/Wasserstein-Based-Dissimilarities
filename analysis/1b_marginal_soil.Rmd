@@ -1,0 +1,127 @@
+---
+title: "Method 1b – Marginal distribution dissimilarity: JJA mean soil moisture"
+author: "Alessia Benevento, Regina Castrovilli, Fabrizio Durante, Daniela Gallo, Gianfausto Salvadori"
+output: html_document
+params:
+  recompute: false   # TRUE: recompute Delta.1b instead of loading results/Delta.1b.RData
+---
+
+```{r setup, include = FALSE}
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, fig.width = 8, fig.height = 7)
+```
+
+```{r}
+source("R/utils.R")
+source("R/wass_functions.R")
+library(gridExtra)
+```
+
+## Data
+
+> The repository ships a 2-degree spatial subsample of the data used in the
+> paper (362 of the 1418 sites, all 65 seasons; see `data/README.md`), so the
+> clusters and figures differ from those of the article.
+
+JJA (June–July–August) means of volumetric soil water in the top layer
+(0–7 cm) over Europe, 1960–2024 (ERA5, see `data/README.md`).
+
+```{r}
+soil      <- read_soil()
+seas_mean <- soil$seas
+Coord     <- soil$Coord
+M <- nrow(Coord)
+N <- nrow(seas_mean)
+```
+
+```{r, fig.width = 10, fig.height = 9}
+europe <- europe_map()
+
+map_year <- function(year) {
+  ggplot() +
+    geom_sf(data = europe, fill = "gray95", color = "black") +
+    geom_point(data = Coord,
+               aes(Longitude, Latitude,
+                   color = as.numeric(seas_mean[seas_mean$Year == year, -1])),
+               size = 1, alpha = 0.8) +
+    scale_color_viridis_c(option = "plasma", name = "Soil water (m³/m³)") +
+    coord_sf(xlim = range(Coord$Longitude) + c(-5, 1),
+             ylim = range(Coord$Latitude)  + c(-4, 3), expand = FALSE) +
+    labs(title = paste("JJA mean soil moisture -", year), x = "Longitude", y = "Latitude") +
+    theme_minimal()
+}
+
+grid.arrange(map_year("1960"), map_year("1980"),
+             map_year("2000"), map_year("2024"), ncol = 2)
+```
+
+Every series is demeaned and divided by its standard deviation.
+
+```{r}
+seas_mean_std <- standardize(seas_mean, scale = TRUE)
+```
+
+## Dissimilarity matrix (Eq. 2, nonparametric)
+
+GEV margins are not appropriate for seasonal means, so the empirical
+2-Wasserstein distance between the observed samples is used (`Wass.Emp`).
+
+```{r}
+Delta.1b <- get_delta("Delta.1b", recompute = params$recompute, compute = function() {
+  # With samples of equal size N, the empirical 2-Wasserstein distance is
+  # sqrt(mean((sort(x) - sort(y))^2)); computing it for all pairs at once
+  # gives the same values as Wass.Emp(x_i, x_j, p = 2) in a double loop.
+  Q <- apply(as.matrix(seas_mean_std[, -1]), 2, sort)
+  unname(as.matrix(dist(t(Q)))) / sqrt(N)
+})
+```
+
+## Clustering with prototypes
+
+```{r}
+res <- cluster_protoclust(Delta.1b, q = 0.99)
+plot(res$tree)
+c(h = res$h, K = res$K)
+```
+
+**Figure 3** – partition map.
+
+```{r}
+fig3 <- plot_cluster_map(res$cl, res$protos, Coord)
+save_fig(fig3, "fig03_map_soil_marginal.pdf")
+```
+
+**Additional figure (not in the paper)** – the nonparametric counterpart of
+Figure 2: the distribution at each site is estimated by smoothing its
+histogram with a Gaussian kernel density estimate (bandwidth by Silverman's
+rule of thumb, `bw.nrd0`), plotted within each cluster with the prototype in
+red.
+
+```{r}
+df_kde <- lapply(sort(unique(res$cl)), function(k) {
+  ids <- which(res$cl == k)
+  X   <- as.matrix(seas_mean_std[, ids + 1, drop = FALSE])
+  bw  <- apply(X, 2, bw.nrd0)
+  # common grid for the cluster, extended by 3 bandwidths on each side
+  from <- min(X) - 3 * max(bw)
+  to   <- max(X) + 3 * max(bw)
+  bind_rows(lapply(seq_along(ids), function(m) {
+    d <- density(X[, m], bw = bw[m], from = from, to = to, n = 600)
+    data.frame(id = ids[m], Cluster = factor(k), is_proto = ids[m] %in% res$protos,
+               x = d$x, density = d$y)
+  }))
+}) |> bind_rows()
+
+fig_kde <- ggplot(df_kde, aes(x, density, group = id)) +
+  geom_line(data = subset(df_kde, !is_proto), color = "orange", linewidth = 0.5, alpha = 0.5) +
+  geom_line(data = subset(df_kde,  is_proto), color = "red", linewidth = 0.5) +
+  geom_vline(xintercept = 0, linetype = "dashed", linewidth = 0.4) +
+  facet_wrap(~ Cluster, labeller = labeller(Cluster = function(x) paste("Cluster", x))) +
+  coord_cartesian(xlim = range(df_kde$x)) +
+  theme_minimal() +
+  labs(title = "Kernel density estimates by cluster",
+       subtitle = "Prototype highlighted in red",
+       x = "Seasonal mean of soil moisture (standardized)", y = "Density")
+
+save_fig(fig_kde, "figS1_soil_kde_densities.pdf")
+```
